@@ -5,7 +5,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { inertPackages, shippedBuiltins } from './shipped-files.ts';
+import { inertPackages, shippedBuiltins, shippedPackageDirs, skippedAppPath } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -81,17 +81,21 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		return copied;
 	};
 
-	const skipped = /(^|\/)(src|test|tests|node_modules|\.vscode)(\/|$)|\.(ts|map)$/;
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
-		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
-		const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
+		cpSync(extension, target, { recursive: true, filter: source => !skippedAppPath.test(relative(extension, source)) });
 		// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
 		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB).
 		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
 		const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
-		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(loaded))) {
-			link(path, join(target, 'node_modules', name));
+		// A built-in can hold nested packages with dependencies of their own (the language feature servers are pnpm
+		// workspaces); ship each beside its package, where Node resolves it.
+		for (const packageDir of shippedPackageDirs(extension)) {
+			const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+			const names = Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(loaded);
+			for (const [name, path] of copyDependencies(packageDir, names)) {
+				link(path, join(target, relative(extension, packageDir), 'node_modules', name));
+			}
 		}
 	}
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {

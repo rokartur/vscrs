@@ -23,7 +23,29 @@ export function shippedBuiltins(extensionsDir: string): string[] {
 		.sort();
 }
 
-/** Package folders (real paths) each built-in extension resolves through its dependencies, the inert ones left out. */
+// The paths app-files.ts does not copy: sources, tests, fixtures and installed packages.
+export const skippedAppPath = /(^|\/)(src|test|tests|test-workspace|node_modules|\.vscode)(\/|$)|\.(ts|map)$/;
+
+/** Package folders of a built-in that ship, the extension first: its own and its nested packages' (the language feature servers, pnpm workspaces). */
+export function shippedPackageDirs(extension: string): string[] {
+	const dirs = [extension];
+	const walk = (dir: string) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isDirectory() || skippedAppPath.test(entry.name)) {
+				continue;
+			}
+			const child = join(dir, entry.name);
+			if (existsSync(join(child, 'package.json'))) {
+				dirs.push(child);
+			}
+			walk(child);
+		}
+	};
+	walk(extension);
+	return dirs;
+}
+
+/** Package folders (real paths) each built-in extension resolves through its dependencies, nested packages included, the inert ones left out. */
 export function shippedPackages(extensionDirs: string[]): Set<string> {
 	const packages = new Set<string>();
 	const visit = (dir: string) => {
@@ -40,7 +62,7 @@ export function shippedPackages(extensionDirs: string[]): Set<string> {
 			}
 		}
 	};
-	extensionDirs.forEach(visit);
+	extensionDirs.forEach(extension => shippedPackageDirs(extension).forEach(visit));
 	return packages;
 }
 
